@@ -37,12 +37,11 @@ deriving DecidableEq, Repr, Inhabited
 derive_parsable (Unit, Nonce) for Origin
 
 structure Uri where
-  protocol: Scheme
-  host: ℙ
+  origin: Origin
   path: String
   -- Very unsure about how to model params
-  params: List (String × String)
-deriving DecidableEq, Repr, Inhabited
+  params: Option (𝐵! Unit Nonce)
+deriving DecidableEq, Inhabited
 derive_parsable (Unit, Nonce) for Uri
 
 structure Cookie where
@@ -52,26 +51,19 @@ deriving DecidableEq, Inhabited
 
 -- does not need user or browser because that should follow from the channel
 structure BrowserCall where
-  corr: ℕ
+  corr: Nonce
   action: BrowserAction
 deriving DecidableEq
 
-inductive BrowserAction
-  | PageClick (p: ℕ) (uri: Uri) (method: HttpRequest)
-  | BrowserRequest (uri: Uri) (method: HttpRequest)
-  -- not needed for bulwark oauth model
-  -- | Ajax
-deriving DecidableEq, Repr, Inhabited
-derive_parsable (Unit, Nonce) for BrowserAction
-
-structure BrowserResponse where
-  corr: ℕ
-  action: BrowserResponseAction
-deriving DecidableEq
 
 inductive BrowserResponseAction
-  | NewPage (p: ℕ) (uri: Uri) (data: 𝐵! Unit Nonce)
+  | NewPage (p: ℕ) (uri: Uri) (data: 𝐵 Unit Nonce)
 deriving DecidableEq, Inhabited
+
+structure BrowserResponse where
+  corr: Nonce
+  action: BrowserResponseAction
+deriving DecidableEq
 
 
 
