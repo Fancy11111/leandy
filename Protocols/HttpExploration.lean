@@ -193,7 +193,7 @@ instance : Inhabited (Crypto.UserPreds.u_state Unit Nonce) := ⟨.Null⟩
 
 section protocol
 open Parsing.Parsable
-def user_init_exchange (u: ℙ) : exchange Unit Nonce := λ n _ _ _ st ↦ Atom.fromOption do
+def user_init (u: ℙ) : exchange Unit Nonce := λ n _ _ _ st ↦ Atom.fromOption do
   let .Null := st | return default
   --let request := (BrowserRequest.mk  ("login") { protocol := "https", host := u, path := "/", params := none, data := none } "GET")
   let request := serialize (BrowserRequest.mk (⟨.nonce (Nonce.Corr n), BytesEq.nonce_fail _⟩) { protocol := "https", host := u, path := "/", params := none } "GET")
@@ -205,4 +205,21 @@ def user_init_exchange (u: ℙ) : exchange Unit Nonce := λ n _ _ _ st ↦ Atom.
       events := [Events.sent_request u n ( ⟨.nonce (Nonce.Corr n), BytesEq.nonce_fail _⟩)]
     }
 
+def browser_forward (u: ℙ) (b: ℕ) : exchange Unit Nonce := λ _ _ chanIn privInput st ↦ Atom.fromOption do
+  if chanIn = .Browser u b then
+    let request := do_parse privInput as BrowserRequest
+    match request with
+    | some r =>
+      let corr := r.corr
+      let uri := r.uri
+      let method := r.method
+      let http_request := serialize (HttpRequest.mk corr ⟨.princ u, by simp⟩ method uri none)
+      let state := State.Browser u b { pending := some (PendingCall.mk corr ⟨.princ u, by simp⟩ uri method) }
+      return {
+        message := http_request,
+        state := state,
+        events := []
+      }
+    | none => return default
+  else return default
 end protocol
