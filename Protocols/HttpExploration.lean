@@ -8,7 +8,8 @@ inductive Nonce
   | Nat: ℕ → Nonce
   | Browser (user: ℙ) (b: ℕ): Nonce
   | Page (user: ℙ) (b p: ℕ): Nonce
-  | Corr (n: ℕ): Nonce
+  | Corr (n: ℕ): Nonce -- does this need to be a nonce?
+  | ServerSk (a: ℙ): Nonce -- can this an Server app be merged
   | ServerApp (app: ℙ): Nonce
   | CookieVal (app: ℙ) (user: ℙ): Nonce -- unsure
   -- also maybe needs browser?
@@ -31,7 +32,7 @@ namespace Events
     | _ => true
 end Events
 
-
+-- TODO:
 def Γ : LabelingEnv Unit Nonce := LabelingEnv.from_singles fun
   | .Browser u b => 𝓟 u ⊔ (Label.releasable (𝓟 u) 𝓟ub (Events.browser_compromised u b))
   | .Page u b p => 𝓟 u ⊔ (Label.releasable (𝓟 u) 𝓟ub (Events.browser_compromised u b)) ⊔ (Label.releasable (𝓟 u) 𝓟ub (Events.page_compromised u b p))
@@ -41,11 +42,11 @@ def Γ : LabelingEnv Unit Nonce := LabelingEnv.from_singles fun
 
 
 namespace Nonce
-  private def _B : Fin 6 → Type
-    | 0 => ℕ | 1 => ℙ × ℕ | 2 => ℙ × ℕ × ℕ | 3 => ℕ | 4 => ℙ | 5 => ℙ × ℙ
+  private def _B : Fin 7 → Type
+    | 0 => ℕ | 1 => ℙ × ℕ | 2 => ℙ × ℕ × ℕ | 3 => ℕ | 4 => ℙ | 5 => ℙ × ℙ | 6 => ℙ
   private def transform : Nonce → Sigma _B
     | .Nat n => ⟨0, n⟩ | .Browser u b => ⟨1, ⟨u, b⟩⟩ | .Page u b p => ⟨2, ⟨u, ⟨b, p⟩⟩⟩
-    | .Corr n => ⟨3, n⟩ | .ServerApp a => ⟨4, a⟩ | .CookieVal a u => ⟨5, ⟨a, u⟩⟩
+    | .Corr n => ⟨3, n⟩ | .ServerApp a => ⟨4, a⟩ | .CookieVal a u => ⟨5, ⟨a, u⟩⟩ | .ServerSk a => ⟨6, a⟩
   instance : LinearOrder Nonce := by
     aapply @LinearOrder.lift' _ _ ?_ transform
     unfold transform; rintro x y h
@@ -54,7 +55,7 @@ namespace Nonce
     intro i; unfold _B; split <;> exact inferInstance
 end Nonce
 
--- inductive and parsable does not play well together
+-- is this necessary? maybe just string?
 inductive Scheme
   | Http
   | Https
@@ -71,29 +72,25 @@ derive_parsable (Unit, Nonce) for Scheme
 -- deriving DecidableEq, Repr, Inhabited
 -- derive_parsable (Unit, Nonce) for HttpRequest
 
-structure Origin where
-  protocol: Scheme
-  host: ℙ
-deriving DecidableEq, Repr, Inhabited
-derive_parsable (Unit, Nonce) for Origin
-
-parsable structure Uri using Unit Nonce with discriminant uri_disc := "uri" where
-  protocol: String, -- unsure
-  -- protocol: Scheme, -- unsure
+parsable structure Origin using Unit Nonce with discriminant origin_disc := "origin" where
+  protocol: String,
   host: ℙ,
-  path: String,
+  debug: Option Unit -- why does this fix parsable?
+
   -- Very unsure about how to model params
+  -- protocol: Scheme,  unsure
+parsable structure Uri using Unit Nonce with discriminant uri_disc := "uri" where
+  origin: Origin,
+  path: String,
   params: Option (𝐵! Unit Nonce)
 
 parsable structure Cookie using Unit Nonce where
-  name: String,
-  domain: String,
-  -- maybe domain as principal like in
-  -- origin: ℙ,
-  path: String,
-  -- Dont know how to encode secure
-  -- secure: Bool,
-  value: 𝐵! Unit Nonce
+  domain   : ℙ,
+  path     : String,
+  value    : 𝐵! Unit Nonce,
+  httpOnly : Option Unit, -- bool workaround
+  secure   : Option Unit
+
 
 -- == user -> browser ==
 
@@ -139,52 +136,73 @@ parsable structure HttpResponse using Unit Nonce with discriminant http_response
 -- state
 section state
 
-parsable structure PendingCall using Unit Nonce where
-  corr   : 𝐵! Unit Nonce,
-  page   : 𝐵! Unit Nonce,
-  uri    : Uri,
-  method : String
+  parsable structure PendingCall using Unit Nonce where
+    corr   : 𝐵! Unit Nonce,
+    serverCorr: 𝐵! Unit Nonce,
+    uri    : Uri,
+    method : String
 
-parsable structure Session using Unit Nonce where
-  cookie : 𝐵! Unit Nonce,
-  user   : ℙ
+  parsable structure Session using Unit Nonce where
+    cookie : 𝐵! Unit Nonce,
+    user   : ℙ
 
-parsable structure UserState using Unit Nonce where
-  pending : Option (PendingCall)
+  parsable structure UserState using Unit Nonce where
+    pending : Option (PendingCall)
 
-parsable structure BrowserState using Unit Nonce where
-  pending : Option (PendingCall)
 
-parsable structure ServerState using Unit Nonce where
-  pending : Option (PendingCall)
+  parsable structure CookieEntry using Unit Nonce where
+    origin : Origin,
+    path   : String,
+    cookie : Cookie
 
-parsable structure AppState using Unit Nonce where
-  pending : Option (PendingCall)
+  abbrev CookieJar := List CookieEntry
 
-inductive State
-  | User    (u : ℙ) (s : UserState)
-  | Browser (u : ℙ) (b : ℕ) (s : BrowserState)
-  | Server  (a : ℙ) (s : ServerState)
-  | App     (a : ℙ) (s : AppState)
-  | Null
-deriving Repr, DecidableEq
-derive_parsable (Unit, Nonce) for State
+  def rootPath : String := "/"
 
-instance : Inhabited State where default := .Null
+  def CookieJar.lookup (jar : CookieJar) (o : Origin) (p : String) : Option Cookie :=
+    (jar.find? (fun e => e.origin = o && e.path = p)).map (·.cookie)
 
--- TODO
-@[simp, aesop (rule_sets := [protocol]) norm]
-instance instHasValid: Crypto.HasValid Unit Nonce State where
-  valid Γ | _, _ => True
+  def CookieJar.outgoing (jar : CookieJar) (uri: Uri) : List Cookie :=
+    [rootPath, uri.path].filterMap (CookieJar.lookup jar uri.origin)
 
-  valid_monotone Γ := by
-    sorry
+  def CookieJar.insert (jar : CookieJar) (o : Origin) (p : String) (c : Cookie) : CookieJar :=
+    { origin := o, path := p, cookie := c } :: jar.filter (fun e => !(e.origin = o && e.path = p))
 
-@[simp, aesop (rule_sets := [protocol]) norm]
-instance instUserPreds : Crypto.UserPreds Unit Nonce where
-  u_state := State
-  u_valid_event := Events.event_preds
-  u_valid_event_monotone Γ := sorry
+  parsable structure BrowserState using Unit Nonce where
+    pending : Option (PendingCall),
+    cookies: CookieJar
+
+  parsable structure ServerState using Unit Nonce where
+    pending : Option (PendingCall)
+
+  parsable structure AppState using Unit Nonce where
+    pending : Option (PendingCall)
+
+
+  inductive State
+    | User    (u : ℙ) (s : UserState)
+    | Browser (u : ℙ) (b : ℕ) (s : BrowserState)
+    | Server  (a : ℙ) (s : ServerState)
+    | App     (a : ℙ) (s : AppState)
+    | Null
+  deriving Repr, DecidableEq
+  derive_parsable (Unit, Nonce) for State
+
+  instance : Inhabited State where default := .Null
+
+  -- TODO
+  @[simp, aesop (rule_sets := [protocol]) norm]
+  instance instHasValid: Crypto.HasValid Unit Nonce State where
+    valid Γ | _, _ => True
+
+    valid_monotone Γ := by
+      sorry
+
+  @[simp, aesop (rule_sets := [protocol]) norm]
+  instance instUserPreds : Crypto.UserPreds Unit Nonce where
+    u_state := State
+    u_valid_event := Events.event_preds
+    u_valid_event_monotone Γ := sorry
 end state
 
 @[simp, aesop (rule_sets := [protocol]) norm]
@@ -192,31 +210,55 @@ instance : Inhabited (Crypto.UserPreds.u_state Unit Nonce) := ⟨.Null⟩
 
 
 section protocol
+
+def serverSk (a: ℙ) := BytesEq.key () .ADecK $ BytesEq.nonce $ Nonce.ServerSk a
+def serverPk (a: ℙ) := BytesEq.key () .ADecK (serverSk a)
+
+def symK (n: Nonce) := BytesEq.key () .SymEnc $ BytesEq.nonce n
+
 open Parsing.Parsable
-def user_init (u: ℙ) : exchange Unit Nonce := λ n _ _ _ st ↦ Atom.fromOption do
+def user_open_page (u: ℙ) : exchange Unit Nonce := λ n _ _ _ st ↦ Atom.fromOption do
   let .Null := st | return default
   --let request := (BrowserRequest.mk  ("login") { protocol := "https", host := u, path := "/", params := none, data := none } "GET")
-  let request := serialize (BrowserRequest.mk (⟨.nonce (Nonce.Corr n), BytesEq.nonce_fail _⟩) { protocol := "https", host := u, path := "/", params := none } "GET")
+  let origin: Origin := { protocol := "https", host := u, debug := none }
+  let request := serialize (BrowserRequest.mk (⟨.nonce (Nonce.Corr n), BytesEq.nonce_fail _⟩) { origin, path := "/", params := none } "GET")
   return {
       message := .fail,
       chan := .Browser u n,
       priv_message := request,
-      state := .Null,
+      state := .User u { pending := some (PendingCall.mk (⟨.nonce (Nonce.Corr n), BytesEq.nonce_fail _⟩) { origin, path := "/", params := none } "GET") },
       events := [Events.sent_request u n ( ⟨.nonce (Nonce.Corr n), BytesEq.nonce_fail _⟩)]
     }
 
-def browser_forward (u: ℙ) (b: ℕ) : exchange Unit Nonce := λ _ _ chanIn privInput st ↦ Atom.fromOption do
-  if chanIn = .Browser u b then
+parsable structure BrowserHttpRequest using Unit Nonce with discriminant browser_http_request_disc := "browswer-http-request" where
+  browser: ℕ,
+  origin: Origin,
+  key: 𝐵! Unit Nonce,
+  request: 𝐵! Unit Nonce
+
+parsable structure Headers using Unit Nonce with discriminant headers_disc := "headers" where
+  uri: Uri,
+  cookies: List Cookie
+
+parsable structure HttpRequestV2 using Unit Nonce with discriminant http_request_v2_disc := "http-request-v2" where
+  uri: Uri,
+  headers: Headers,
+  data: Option (𝐵! Unit Nonce)
+
+def browser_forward (u: ℙ) (b: ℕ) : exchange Unit Nonce := λ n _ chanIn privInput st ↦ Atom.fromOption do
+  let .Browser u' b' st := st | return default
+  if chanIn = .Browser u b ∧ u = u' ∧ b = b' ∧ st.pending.isNone then
     let request := do_parse privInput as BrowserRequest
     match request with
     | some r =>
-      let corr := r.corr
-      let uri := r.uri
-      let method := r.method
-      let http_request := serialize (HttpRequest.mk corr ⟨.princ u, by simp⟩ method uri none)
-      let state := State.Browser u b { pending := some (PendingCall.mk corr ⟨.princ u, by simp⟩ uri method) }
+      let http_request := serialize (HttpRequestV2.mk r.uri { uri := r.uri, cookies := st.cookies.outgoing r.uri } none)
+      let serverCorr: Nonce := Nonce.Corr n
+      let serverCorrB: 𝐵! Unit Nonce := ⟨BytesEq.nonce (Nonce.Corr n), BytesEq.nonce_fail _⟩
+      let request := (b, r.uri.origin, BytesEq.asenc () (serverCorrB.val), (serverSk r.uri.origin.host), (r.uri, (r.uri, st.cookies.outgoing r.uri)))
+      let state := State.Browser u b { pending := some (PendingCall.mk r.corr serverCorrB r.uri r.method), cookies := st.cookies }
+      let message := serialize (BrowserHttpRequest.mk b r.uri.origin (⟨(BytesEq.asenc () serverCorrB (serverSk r.uri.origin.host)), sorry⟩) (⟨BytesEq.symenc () http_request (symK serverCorr), sorry⟩) )
       return {
-        message := http_request,
+        message,
         state := state,
         events := []
       }
