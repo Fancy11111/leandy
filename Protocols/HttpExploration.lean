@@ -442,6 +442,9 @@ def server_forward (a: ℙ) : exchange Unit Nonce := λ n input _ _ st ↦ Atom.
     return default
   else return default
 
+
+-- OAUTH SPECIFIC
+
 def loginPath := "/login"
 def callbackpath := "/callback"
 def oauthpath := "/dialog/oauth"
@@ -457,6 +460,7 @@ def idpUri (fb : ℙ) (params : 𝐵! Unit Nonce) : Uri := { origin := { protoco
 /-- pv `uri(https(), fb, tokenpath(), tokenreqparams(..))` -/
 def tokenUri (fb : ℙ) (params : 𝐵! Unit Nonce) : Uri :=
   { origin := { protocol := .Https, host := fb, debug := none }, path := tokenpath, params := some params }
+
 
 abbrev SessionCookie := (Cookie × 𝐵! Unit Nonce)
 
@@ -478,12 +482,23 @@ def RPSessions.statesFor (rs : RPSessions) (cp : SessionCookie) : List (𝐵! Un
   rs.filterMap (fun e => if e.session = cp then some e.state else none)
 
 parsable structure RPAppState using Unit Nonce with discriminant rp_app_state_disc := "rp-app-state" where
-  rpSessions : RPSessions
+  rpSessions : RPSessions,
+  pendingTokenCall: Option (𝐵! Unit Nonce)
 
 parsable structure CodeReqParams using Unit Nonce with discriminant code_req_params_disc := "code-req-params" where
   clientId    : ℙ,
   redirectUri : Uri,
   state       : 𝐵! Unit Nonce
+
+parsable structure CodeResParams using Unit Nonce with discriminant code_res_params_disc := "code-res-params" where
+  code  : 𝐵! Unit Nonce,
+  state : 𝐵! Unit Nonce
+
+parsable structure TokenReqParams using Unit Nonce with discriminant token_req_params_disc := "token-req-params" where
+  clientId     : ℙ,
+  redirectUri  : Uri,
+  clientSecret : 𝐵! Unit Nonce,
+  code         : 𝐵! Unit Nonce
 
 def rp_app_response(a fb: ℙ) : exchange Unit Nonce := λ n _ chan privInput st ↦ Atom.fromOption do
   let .App a' st := st | return default
@@ -507,12 +522,36 @@ def rp_app_response(a fb: ℙ) : exchange Unit Nonce := λ n _ chan privInput st
         state := .App a { appSpecific := newState },
       }
     else if uri.origin.host = a ∧ uri.path = callbackpath ∧ request.method = .GET ∧ uri.protocol = .Https then
+      -- pv `let uri(=https(), =h, =callbackpath(), coderesparams(code, state)) = u in`
+      let params <- request.uri.params
+      let {code, state} <- do_parse params.val as CodeResParams
+      -- pv `get RPSessions(=getCookie(hs), =state) in` -- branch B never mints a cookie
+      let some sessionCookie :=
+        request.headers.cookies.find? (fun c => c.domain = a ∧ c.path = "/" ∧ c.isSecure)
+        | return default
+      let cp : SessionCookie := (sessionCookie, sessionCookie.value)
+      if (rpState.rpSessions.lookup cp state).isSome then
+        -- pv `let req_uri = uri(https(), fb, tokenpath(), tokenreqparams(appid, reduri, appsecret, code))`
+        let tokenReq := tokenUri fb
+          ⟨serialize (TokenReqParams.mk a (redirectUriOf a) ⟨symK (.ServerApp a), by simp⟩ code), by simp⟩
+        let callCorr : 𝐵! Unit Nonce := ⟨BytesEq.nonce (Nonce.Corr n), BytesEq.nonce_fail _⟩
+        let call : AppCall := { corr := callCorr, uri := tokenReq, method := .GET, data := none }
+        let pending := PendingTokenCall.mk corr callCorr cp state code
+        let appSpecific : 𝐵! Unit Nonce :=
+          ⟨serialize (RPAppState.mk rpState.rpSessions (pending :: rpState.tokenCalls)), by simp⟩
+        -- the token call is server-to-server, so the browser is answered in `rp_app_token_response`
+        return {
+          message := .fail,
+          chan := .ServerApp a,
+          priv_message := serialize call,
+          state := .App a { pending := none, appSpecific },
+        }
       return default
     else
       return default
   else return default
 
-def server_response(a: ℙ) : exchange Unit Nonce := λ n _ chan input st ↦ Atom.fromOption do
+def server_response(a: ℙ) : exchange Unit Nonce := λ _ _ chan input st ↦ Atom.fromOption do
   let .Server a' st := st | return default
   if a = a' ∧ st.pending.isSome ∧ chan = .ServerApp a then
     let pending <- st.pending
