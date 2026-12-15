@@ -8,8 +8,8 @@ open Parsing Parsable ValidParsable HasValidPublic
 
 inductive Nonce
   | Nat: ℕ → Nonce
-  | Browser (user: ℙ) (b: ℕ): Nonce
-  | Page (user: ℙ) (b p: ℕ): Nonce
+  | Browser (user browser: ℙ): Nonce
+  | Page (user browser: ℙ) (p: ℕ): Nonce
   | Corr (n: ℕ): Nonce -- does this need to be a nonce?
   | ServerSk (a: ℙ): Nonce -- can this an Server app be merged
   | ServerApp (app: ℙ): Nonce
@@ -22,9 +22,12 @@ deriving DecidableEq, Repr
 instance NonceInhabited : Inhabited Nonce where default := .Nat 0
 
 namespace Events
-  def browser_compromised (a: ℙ) (br: ℕ) : TraceEvent Unit Nonce := .Event ⟨"browser_compromised", [!(); .nonce (.Browser a br)]⟩
-  def page_compromised (a: ℙ) (br p: ℕ) : TraceEvent Unit Nonce := .Event ⟨"page_compromised", [!(); .nonce (.Page a br p )]⟩
-  def sent_request (a: ℙ) (i: ℕ) (corr: 𝐵! Unit Nonce) : TraceEvent Unit Nonce := .Event ⟨"sent_request", [!(); corr, .nonce (.Browser a i)]⟩
+  variables (user browser app sender: ℙ) (p: ℕ) (corr: 𝐵! Unit Nonce)
+  abbrev browser_compromised : TraceEvent Unit Nonce := .Event ⟨"browser_compromised", [!(); .nonce (.Browser user browser)]⟩
+  abbrev page_compromised  : TraceEvent Unit Nonce := .Event ⟨"page_compromised", [!(); .nonce (.Page user browser p )]⟩
+  abbrev sent_request : TraceEvent Unit Nonce := .Event ⟨"sent_request", [!(); corr, .nonce (.Browser user browser)]⟩
+  abbrev network_request : TraceEvent Unit Nonce := .Event ⟨"network_request", [!(); corr, .princ sender, .princ app]⟩
+  abbrev network_response : TraceEvent Unit Nonce := .Event ⟨"network_response", [!(); corr, .princ sender, .princ app]⟩
   -- TODO:
 
   -- TODO
@@ -45,7 +48,7 @@ def Γ : LabelingEnv Unit Nonce := LabelingEnv.from_singles fun
 
 namespace Nonce
   private def _B : Fin 7 → Type
-    | 0 => ℕ | 1 => ℙ × ℕ | 2 => ℙ × ℕ × ℕ | 3 => ℕ | 4 => ℙ | 5 => ℙ × ℙ | 6 => ℙ
+    | 0 => ℕ | 1 => ℙ × ℙ | 2 => ℙ × ℙ × ℕ | 3 => ℕ | 4 => ℙ | 5 => ℙ × ℙ | 6 => ℙ
   private def transform : Nonce → Sigma _B
     | .Nat n => ⟨0, n⟩ | .Browser u b => ⟨1, ⟨u, b⟩⟩ | .Page u b p => ⟨2, ⟨u, ⟨b, p⟩⟩⟩
     | .Corr n => ⟨3, n⟩ | .ServerApp a => ⟨4, a⟩ | .CookieVal a u => ⟨5, ⟨a, u⟩⟩ | .ServerSk a => ⟨6, a⟩
@@ -178,7 +181,6 @@ instance [DecidableEq α] [DecidableEq η] [Parameter α] [cp: Crypto.CryptoPred
   valid_parse := by
     rintro _ _ (_|_) _ ; intros; simp; split <;> simp
 
-
 parsable structure Origin using Unit Nonce with discriminant origin_disc := "origin" where
   protocol: Scheme,
   host: ℙ,
@@ -194,6 +196,7 @@ parsable structure Uri using Unit Nonce with discriminant uri_disc := "uri" wher
 def Uri.protocol (u: Uri) := u.origin.protocol
 def Uri.host (u: Uri) := u.origin.host
 
+-- TODO: what should the cookie value be? how should the nonce be constructed to allow for interesting queries
 parsable structure Cookie using Unit Nonce where
   domain   : ℙ,
   path     : String,
@@ -204,45 +207,7 @@ parsable structure Cookie using Unit Nonce where
 def Cookie.isHttpOnly (c: Cookie) : Bool := c.httpOnly.isSome
 def Cookie.isSecure (c: Cookie) : Bool := c.secure.isSome
 
--- == user -> browser ==
 
-parsable structure PageClick using Unit Nonce with discriminant page_click_disc := "page-click" where
-  corr : 𝐵! Unit Nonce,
-  p    : 𝐵! Unit Nonce,
-  uri  : Uri,
-  method : String
-
-parsable structure BrowserRequest using Unit Nonce with discriminant browser_request_disc := "browser-request" where
-  corr : 𝐵! Unit Nonce,
-  uri  : Uri,
-  method : HttpMethod
-
-
-parsable structure NewPage using Unit Nonce with discriminant new_page_disc := "new-page" where
-  corr : 𝐵! Unit Nonce,
-  p    : 𝐵! Unit Nonce,
-  uri  : Uri,
-  data : 𝐵! Unit Nonce
-
-
--- browser <-> server
-
-parsable structure HttpRequest using Unit Nonce with discriminant http_request_disc := "http-request" where
-  corr : 𝐵! Unit Nonce,
-  p    : 𝐵! Unit Nonce,
-  method : String,
-  uri  : Uri,
-  data : Option (𝐵! Unit Nonce)
-
-parsable structure HttpResponse using Unit Nonce with discriminant http_response_disc := "http-response" where
-  corr : 𝐵! Unit Nonce,
-  p    : 𝐵! Unit Nonce,
-  status : ℕ,
-  data : Option (𝐵! Unit Nonce),
-  cookies : List Cookie
-
-
--- server <-> app
 
 
 -- state
@@ -258,14 +223,16 @@ section state
     corr   : 𝐵! Unit Nonce,
     serverCorr: 𝐵! Unit Nonce,
     uri    : Uri,
-    method : HttpMethod
+    method : HttpMethod,
+    page: Option (𝐵! Unit Nonce),
+    refUri: Option (𝐵! Unit Nonce)
 
   parsable structure PendingCallServer using Unit Nonce where
     corr   : 𝐵! Unit Nonce,
     serverCorr: 𝐵! Unit Nonce,
     uri    : Uri,
     method : HttpMethod,
-    browser: ℕ
+    browser: ℙ
 
   parsable structure Session using Unit Nonce where
     cookie : 𝐵! Unit Nonce,
@@ -293,9 +260,19 @@ section state
   def CookieJar.insert (jar : CookieJar) (o : Origin) (p : String) (c : Cookie) : CookieJar :=
     { origin := o, path := p, cookie := c } :: jar.filter (fun e => !(e.origin = o && e.path = p))
 
+  parsable structure PageEntry using Unit Nonce where
+    p : 𝐵! Unit Nonce,
+    origin: Origin,
+    path: String,
+    uri : Uri,
+    referrerPolicy : RefererPolicy
+
+  abbrev Pages := List PageEntry
+
   parsable structure BrowserState using Unit Nonce where
     pending : Option (PendingCallBrowser),
-    cookies: CookieJar
+    cookies: CookieJar,
+    pages: Pages
 
   parsable structure ServerState using Unit Nonce where
     pending : Option (PendingCallServer)
@@ -306,7 +283,7 @@ section state
 
   inductive State
     | User    (u : ℙ) (s : UserState)
-    | Browser (u : ℙ) (b : ℕ) (s : BrowserState)
+    | Browser (u b : ℙ) (s : BrowserState)
     | Server  (a : ℙ) (s : ServerState)
     | App     (a : ℙ) (s : AppState)
     | Null
@@ -363,28 +340,35 @@ def encForServer (m: 𝐵! Unit Nonce) (a: ℙ)  : 𝐵! Unit Nonce := ⟨BytesE
 def decForServer (m: 𝐵! Unit Nonce)  (a: ℙ) : Option (𝐵! Unit Nonce) := do
   do_parse (BytesEq.adec () m (serverSk a)) as (𝐵! Unit Nonce)
 def symEnc (m: 𝐵! Unit Nonce) (n: Nonce)  : 𝐵! Unit Nonce := ⟨BytesEq.symenc () m (symK n), by simp⟩
+def symEncB (m: 𝐵! Unit Nonce) (k: 𝐵! Unit Nonce)  : Option (𝐵! Unit Nonce) := do
+  let b: 𝐵 Unit Nonce := BytesEq.symenc () m k
+  do_parse (b) as (𝐵! Unit Nonce)
 def symDec (m: 𝐵! Unit Nonce) (k: 𝐵 Unit Nonce)  : 𝐵 Unit Nonce := BytesEq.symdec () m (k)
 
+parsable structure OpenPageRequest using Unit Nonce with discriminant browser_request_disc := "open-page-request" where
+  corr : 𝐵! Unit Nonce,
+  uri  : Uri,
+  method : HttpMethod
 
-open Parsing.Parsable
-def user_open_page (u: ℙ) : exchange Unit Nonce := λ n _ _ _ st ↦ Atom.fromOption do
+def user_open_page (u b: ℙ) : exchange Unit Nonce := λ n _ _ _ st ↦ Atom.fromOption do
   let .User u' st := st | return default
   if u = u' ∧ st.pending.isNone then
-  --let request := (BrowserRequest.mk  ("login") { protocol := "https", host := u, path := "/", params := none, data := none } "GET")
+  -- let request := (BrowserRequest.mk  ("login") { protocol := "https", host := u, path := "/", params := none, data := none } "GET")
     let origin: Origin := { protocol := .Https, host := u, debug := none }
     let uri: Uri := { origin, path := "/", params := none }
-    let request := serialize (BrowserRequest.mk (⟨.nonce (Nonce.Corr n), BytesEq.nonce_fail _⟩) { origin, path := "/", params := none } .GET)
+    let request := serialize (OpenPageRequest.mk (⟨.nonce (Nonce.Corr n), BytesEq.nonce_fail _⟩) { origin, path := "/", params := none } .GET)
     return {
         message := .fail,
-        chan := .Browser u n,
+        chan := .Browser u b,
         priv_message := request,
         state := .User u { pending := some (PendingCallUser.mk (⟨.nonce (Nonce.Corr n), BytesEq.nonce_fail _⟩) uri .GET) },
-        events := [Events.sent_request u n ( ⟨.nonce (Nonce.Corr n), BytesEq.nonce_fail _⟩)]
+        events := [Events.sent_request u b ( ⟨.nonce (Nonce.Corr n), BytesEq.nonce_fail _⟩)]
       }
   else return default
 
-parsable structure BrowserHttpRequest using Unit Nonce with discriminant browser_http_request_disc := "browswer-http-request" where
-  browser: ℕ,
+
+parsable structure NetworkHttpRequest using Unit Nonce with discriminant network_http_request_disc := "network-http-request" where
+  sender: ℙ,
   origin: Origin,
   key: 𝐵! Unit Nonce,
   request: 𝐵! Unit Nonce
@@ -393,31 +377,31 @@ parsable structure Headers using Unit Nonce with discriminant headers_disc := "h
   uri: Uri,
   cookies: List Cookie
 
-parsable structure HttpRequestV2 using Unit Nonce with discriminant http_request_v2_disc := "http-request-v2" where
+parsable structure HttpRequest using Unit Nonce with discriminant http_request_disc := "http-request" where
   uri: Uri,
   headers: Headers,
   method: HttpMethod,
   data: Option (𝐵! Unit Nonce)
 
-def browser_forward (u: ℙ) (b: ℕ) : exchange Unit Nonce := λ n _ chanIn privInput st ↦ Atom.fromOption do
+def browser_forward (u b: ℙ) : exchange Unit Nonce := λ n _ chanIn privInput st ↦ Atom.fromOption do
   let .Browser u' b' st := st | return default
   if chanIn = .Browser u b ∧ u = u' ∧ b = b' ∧ st.pending.isNone then
-    let r <- do_parse privInput as BrowserRequest
-    let http_request: 𝑩 Unit Nonce := ⟨serialize (HttpRequestV2.mk r.uri { uri := r.uri, cookies := st.cookies.outgoing r.uri } r.method none), by simp ⟩
+    let r <- do_parse privInput as OpenPageRequest
+    let http_request: 𝑩 Unit Nonce := ⟨serialize (HttpRequest.mk r.uri { uri := r.uri, cookies := st.cookies.outgoing r.uri } r.method none), by simp ⟩
     let serverCorr: Nonce := Nonce.Corr n
     let serverCorrB: 𝑩 Unit Nonce := ⟨BytesEq.nonce (Nonce.Corr n), BytesEq.nonce_fail _⟩
-    let state := State.Browser u b { pending := some (PendingCallBrowser.mk r.corr serverCorrB r.uri r.method), cookies := st.cookies }
-    let message: 𝐵 Unit Nonce := serialize (BrowserHttpRequest.mk b r.uri.origin (encForServer serverCorrB r.uri.origin.host) (symEnc http_request serverCorr))
+    let state := State.Browser u b { pending := some (PendingCallBrowser.mk r.corr serverCorrB r.uri r.method none none), cookies := st.cookies, pages := st.pages }
+    let message: 𝐵 Unit Nonce := serialize (NetworkHttpRequest.mk b r.uri.origin (encForServer serverCorrB r.uri.origin.host) (symEnc http_request serverCorr))
     return {
       message,
       state := state,
-      events := []
+      events := [] -- TODO:
     }
   else return default
 
 parsable structure ServerRequest using Unit Nonce with discriminant server_message_disc := "server-message" where
   corr: 𝐵! Unit Nonce,
-  request: HttpRequestV2
+  request: HttpRequest
 
 def getNonFailOption (m: 𝐵 Unit Nonce) : Option (𝐵! Unit Nonce) := do
   let m' <- do_parse m as (𝐵! Unit Nonce)
@@ -426,18 +410,18 @@ def getNonFailOption (m: 𝐵 Unit Nonce) : Option (𝐵! Unit Nonce) := do
 def server_forward (a: ℙ) : exchange Unit Nonce := λ n input _ _ st ↦ Atom.fromOption do
   let .Server a' st := st | return default
   if a = a' ∧ st.pending.isNone then
-    let request <- do_parse input as BrowserHttpRequest
+    let request <- do_parse input as NetworkHttpRequest
     let symK <- decForServer request.key a
-    let http_request <- do_parse (symDec request.request symK) as HttpRequestV2
+    let http_request <- do_parse (symDec request.request symK) as HttpRequest
     if request.origin.host = a then
       let corr := Nonce.Corr n
       let corrB: 𝑩 Unit Nonce := ⟨BytesEq.nonce corr, BytesEq.nonce_fail _⟩
       let new_request := ServerRequest.mk corrB http_request
       return {
-        message := .fail,
         chan := Nonce.ServerApp a,
         priv_message := serialize new_request,
-        state := .Server a { pending := some (PendingCallServer.mk symK corrB http_request.uri http_request.method request.browser) },
+        state := .Server a { pending := some (PendingCallServer.mk symK corrB http_request.uri http_request.method request.sender) },
+        events := [] -- TODO:
       }
     return default
   else return default
@@ -500,6 +484,17 @@ parsable structure TokenReqParams using Unit Nonce with discriminant token_req_p
   clientSecret : 𝐵! Unit Nonce,
   code         : 𝐵! Unit Nonce
 
+parsable structure AppResponse using Unit Nonce with discriminant app_response_disc := "app-response" where
+  uri: Uri,
+  code: HttpResponseCode,
+  data: Option (𝐵! Unit Nonce),
+  cookiePair: (Cookie × Cookie),
+  refererPolicy: RefererPolicy,
+  corr: 𝐵! Unit Nonce
+
+parsable structure PageWithLink using Unit Nonce with discriminant page_with_link_disc := "page-with-link" where
+  link: Uri
+
 def rp_app_response(a fb: ℙ) : exchange Unit Nonce := λ n _ chan privInput st ↦ Atom.fromOption do
   let .App a' st := st | return default
   if a = a' ∧ chan = .ServerApp a then
@@ -512,50 +507,121 @@ def rp_app_response(a fb: ℙ) : exchange Unit Nonce := λ n _ chan privInput st
       let sessionCookie := sessionCookie.getD (Cookie.mk a "/" (⟨BytesEq.nonce (Nonce.CookieVal a a), BytesEq.nonce_fail _⟩) none (some ()))
       let sessionToken: 𝐵! Unit Nonce := ⟨BytesEq.nonce (Nonce.Corr n), BytesEq.nonce_fail _⟩
       let cp : SessionCookie := (sessionCookie, sessionToken)
-      let newState := ⟨serialize (RPAppState.mk (rpState.rpSessions.insert cp sessionToken)), by simp⟩
+      let newState := ⟨serialize (RPAppState.mk (rpState.rpSessions.insert cp sessionToken) none), by simp⟩
       let fbUri := idpUri fb ⟨serialize (CodeReqParams.mk a (redirectUriOf a) sessionToken), by simp⟩
       let response: 𝐵 Unit Nonce := [!(); serialize uri, serialize HttpResponseCode.Ok, serialize cp,  corr]
+      let priv_message: 𝐵 Unit Nonce := serialize (AppResponse.mk uri HttpResponseCode.Ok (some ⟨serialize (PageWithLink.mk fbUri), by simp⟩) (cp.1, cp.1) RefererPolicy.ROrigin corr)
       return {
-        message := .fail,
         chan := .ServerApp a,
-        priv_message := serialize newState,
+        priv_message,
         state := .App a { appSpecific := newState },
+        events := []
       }
-    else if uri.origin.host = a ∧ uri.path = callbackpath ∧ request.method = .GET ∧ uri.protocol = .Https then
-      -- pv `let uri(=https(), =h, =callbackpath(), coderesparams(code, state)) = u in`
+    else if uri.origin.host = a ∧ uri.path = callbackpath ∧ request.method = .GET ∧ uri.protocol = .Https then -- TODO:
       let params <- request.uri.params
       let {code, state} <- do_parse params.val as CodeResParams
-      -- pv `get RPSessions(=getCookie(hs), =state) in` -- branch B never mints a cookie
       let some sessionCookie :=
         request.headers.cookies.find? (fun c => c.domain = a ∧ c.path = "/" ∧ c.isSecure)
         | return default
       let cp : SessionCookie := (sessionCookie, sessionCookie.value)
       if (rpState.rpSessions.lookup cp state).isSome then
-        -- pv `let req_uri = uri(https(), fb, tokenpath(), tokenreqparams(appid, reduri, appsecret, code))`
         let tokenReq := tokenUri fb
           ⟨serialize (TokenReqParams.mk a (redirectUriOf a) ⟨symK (.ServerApp a), by simp⟩ code), by simp⟩
         let callCorr : 𝐵! Unit Nonce := ⟨BytesEq.nonce (Nonce.Corr n), BytesEq.nonce_fail _⟩
-        let call : AppCall := { corr := callCorr, uri := tokenReq, method := .GET, data := none }
-        let pending := PendingTokenCall.mk corr callCorr cp state code
-        let appSpecific : 𝐵! Unit Nonce :=
-          ⟨serialize (RPAppState.mk rpState.rpSessions (pending :: rpState.tokenCalls)), by simp⟩
-        -- the token call is server-to-server, so the browser is answered in `rp_app_token_response`
-        return {
-          message := .fail,
-          chan := .ServerApp a,
-          priv_message := serialize call,
-          state := .App a { pending := none, appSpecific },
-        }
+        -- TODO: how to model noneUri (with Option?) pain everywhere else...
+        -- let call : NetworkHttpRequest := { sender := a, corr := callCorr, uri := tokenReq, method := .GET, data := none }
+        -- let pending := PendingTokenCall.mk corr callCorr cp state code
+        -- let appSpecific : 𝐵! Unit Nonce :=
+        --   ⟨serialize (RPAppState.mk rpState.rpSessions (pending :: rpState.tokenCalls)), by simp⟩
+        return default
+
       return default
     else
       return default
   else return default
 
-def server_response(a: ℙ) : exchange Unit Nonce := λ _ _ chan input st ↦ Atom.fromOption do
+parsable structure NetworkHttpResponse using Unit Nonce with discriminant network_http_response_disc := "network-http-response" where
+  origin : Origin,
+  receiver: ℙ, -- mirror to sender in NetworkHttpRequest
+  response: 𝐵! Unit Nonce
+
+parsable structure HttpResponse using Unit Nonce with discriminant http_response_disc := "http-response" where
+  code: HttpResponseCode,
+  data: Option (𝐵! Unit Nonce),
+  cookiePair: (Cookie × Cookie),
+  refererPolicy: RefererPolicy
+  -- TODO: xdrp: Option Unit
+
+def server_response(a: ℙ) : exchange Unit Nonce := λ _ _ chan privInput st ↦ Atom.fromOption do
   let .Server a' st := st | return default
   if a = a' ∧ st.pending.isSome ∧ chan = .ServerApp a then
     let pending <- st.pending
-    return default
+    let appResponse <- do_parse privInput as AppResponse
+    if (appResponse.corr = pending.serverCorr) ∧ (pending.uri = appResponse.uri) then
+      let httpResponse : HttpResponse := { code := appResponse.code, data := appResponse.data, cookiePair := appResponse.cookiePair, refererPolicy := appResponse.refererPolicy }
+      let httpResponse <- symEncB (⟨serialize httpResponse, by simp⟩) pending.corr
+      let response: NetworkHttpResponse := { origin := appResponse.uri.origin, receiver := pending.browser, response := httpResponse }
+      return {
+        message := serialize response,
+        state := .Server a { pending := none },
+        events := [] -- TODO:
+      }
+    else
+      return default
+  else return default
+
+parsable structure NewPageResponse using Unit Nonce with discriminant browser_response_disc := "new-page-response" where
+  code: HttpResponseCode,
+  page: 𝐵! Unit Nonce,
+  data: Option (𝐵! Unit Nonce),
+  corr: 𝐵! Unit Nonce
+
+
+def browser_response(u b: ℙ) : exchange Unit Nonce := λ n input _ _ st ↦ Atom.fromOption do
+  let .Browser u' b' st := st | return default
+  if u = u' ∧ b = b' ∧ st.pending.isSome then
+    let pending <- st.pending
+    let networkResponse <- do_parse input as NetworkHttpResponse
+    if networkResponse.receiver = b ∧ networkResponse.origin = pending.uri.origin then
+      let httpResponse: 𝐵 Unit Nonce <- symDec networkResponse.response pending.serverCorr -- TODO: is this enough to correlate requests?
+      let httpResponse <- do_parse httpResponse as HttpResponse
+      let newPageId := ⟨BytesEq.nonce (Nonce.Page u b n), BytesEq.nonce_fail _⟩
+      let newPage := PageEntry.mk newPageId networkResponse.origin pending.uri.path pending.uri httpResponse.refererPolicy
+      let newState := .Browser u b
+        { pending := none, cookies := (st.cookies.insert networkResponse.origin httpResponse.cookiePair.1.path httpResponse.cookiePair.1).insert networkResponse.origin httpResponse.cookiePair.2.path httpResponse.cookiePair.2,
+          pages := st.pages.insert newPage }
+      return {
+        state := newState,
+        chan := .Browser u b,
+        priv_message := serialize (NewPageResponse.mk httpResponse.code newPageId httpResponse.data pending.corr),
+        events := [] -- TODO:
+      }
+    else return default
+  else return default
+
+parsable structure PageClick using Unit Nonce with discriminant page_click_disc := "page-click" where
+  corr : 𝐵! Unit Nonce,
+  p    : 𝐵! Unit Nonce,
+  uri  : Uri,
+  method : String
+
+def user_receives_new_page (u b: ℙ) : exchange Unit Nonce := λ n _ chan privInput st ↦ Atom.fromOption do
+  let .User u' st := st | return default
+  if u = u' ∧ st.pending.isSome ∧ chan = .Browser u b then
+    let pending <- st.pending
+    let newPageResponse <- do_parse privInput as NewPageResponse
+    if pending.corr = newPageResponse.corr then
+      let newPageId := newPageResponse.page
+      let pageData <- newPageResponse.data
+      let loginPage <- do_parse (pageData.val) as PageWithLink
+      let pageClick : PageClick := { corr := ⟨BytesEq.nonce (Nonce.Corr n), BytesEq.nonce_fail _⟩, p := newPageId, uri := loginPage.link, method := "GET" }
+      return {
+        state := .User u { pending := none },
+        chan := .Browser u b,
+        priv_message := serialize pageClick,
+        events := [] -- TODO:
+      }
+    else return default
   else return default
 
 def idp_app_response(a: ℙ) : exchange Unit Nonce := λ n _ chan privInput st ↦ Atom.fromOption do
